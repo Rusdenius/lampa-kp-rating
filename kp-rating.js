@@ -1,5 +1,5 @@
 /**
- * Lampa плагин «Кинопоиск рейтинг» v1.8.0
+ * Lampa плагин «Кинопоиск рейтинг» v1.8.3
  * Заменяет рейтинг TMDB на карточках рейтингом Кинопоиска.
  *
  * ВАЖНО (v1.3.0): в реальном клиенте Lampa (3.4.4) событие request_secuses
@@ -53,7 +53,7 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.2';
+  var VERSION = '1.8.3';
 
   var CACHE_PREFIX = 'kpr15_'; // v1.8: ё→е в нормализации — ключи кеша сменились
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
@@ -958,6 +958,18 @@
     var S = Lampa() && Lampa().SettingsApi;
     if (!S || typeof S.addComponent != 'function' || typeof S.addParam != 'function') return;
 
+    var domains = [SRC.kp, SRC.kpu, SRC.kpd];
+    var choices = {};
+    domains.forEach(function (domain) { choices[domain] = domain; });
+    // В старом меню Lampa сохраняла индекс пункта вместо имени источника.
+    var st = storage();
+    if (st && st.get && st.set) {
+      var previous = st.get(KEY.source, SRC.kp);
+      if (/^[012]$/.test(String(previous))) st.set(KEY.source, domains[previous]);
+    }
+
+    function resetApiState() { paused = false; warned = false; pausedUntil = 0; }
+
     S.addComponent({
       component: 'kpr',
       icon: '<svg width="39" height="39" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><circle cx="12" cy="12" r="9" stroke="white" stroke-width="2"/><path d="M10 8.5v7l5.5-3.5L10 8.5z" fill="white"/></svg>',
@@ -967,16 +979,16 @@
 
     S.addParam({
       component: 'kpr',
-      param: { name: KEY.source, type: 'select', values: [SRC.kp, SRC.kpu, SRC.kpd], 'default': SRC.kp },
+      param: { name: KEY.source, type: 'select', values: choices, 'default': SRC.kp },
       field: { name: 'Источник API' },
-      onChange: function () { pausedUntil = 0; }
+      onChange: resetApiState
     });
 
     S.addParam({
       component: 'kpr',
-      param: { name: KEY.key, type: 'input', 'default': '' },
+      param: { name: KEY.key, type: 'input', values: '', 'default': '' },
       field: { name: 'API-ключ (не нужен для kinopoisk.ru)' },
-      onChange: function () { paused = false; warned = true; gqlBlocked = false; }
+      onChange: resetApiState
     });
 
     S.addParam({
