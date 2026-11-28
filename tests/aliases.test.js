@@ -42,6 +42,23 @@ test('original title is a database key without extra suggest requests', async ()
   const result=await run({id:42,title:'Зелёная книга',original_title:'Green Book',release_date:'2018-11-16',vote_average:7},(p,c)=>{if(yearFixture(p,c))return;assert.fail('suggest must not be needed')});
   assert.equal(result.item.vote_average,8.55);
 });
+
+test('a zero TMDB rating also passes the list filter', async () => {
+  const result = await run({id:42,title:'Мать',release_date:'1989-01-01',vote_average:0}, (p,c)=>{
+    if(yearFixture(p,c))return;
+    assert.fail('suggest must not be needed');
+  });
+  assert.equal(result.item.vote_average,8.084);
+});
+test('a card without a TMDB vote_average still gets the KP rating', async () => {
+  const result = await run({id:42,title:'Мать',release_date:'1989-01-01',vote_average:undefined}, (p,c)=>{
+    if(yearFixture(p,c))return;
+    assert.fail('suggest must not be needed');
+  });
+  assert.equal(result.item.vote_average,8.084);
+  assert.ok(result.cache.kpr15_i42);
+});
+
 test('original-title suggest retry rescues Mother with no network retry after success', async () => {
   const queries=[];
   const result=await run({id:42,title:'Мать',original_title:'Mamma',release_date:'1989-01-01',vote_average:7,snapshot:false},(p,c)=>{

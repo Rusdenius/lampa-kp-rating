@@ -1,5 +1,5 @@
 /**
- * Lampa плагин «Кинопоиск рейтинг» v1.8.4
+ * Lampa плагин «Кинопоиск рейтинг» v1.8.5
  * Заменяет рейтинг TMDB на карточках рейтингом Кинопоиска.
  *
  * ВАЖНО (v1.3.0): в реальном клиенте Lampa (3.4.4) событие request_secuses
@@ -47,6 +47,7 @@
  * могут расходиться на ±1 («Грязные деньги» — 2026 на карточке, 2025 в КП) —
  * база ищет и в соседних файлах года; точное совпадение года приоритетнее,
  * соседний год отдаёт только позитивный рейтинг (без «–»).
+ * v1.8.5: не отбрасывать карточки с отсутствующим/нулевым TMDB-рейтингом.
  * v1.8.4: база и сопоставление кандидатов учитывают original_title/name;
  * при подтверждённом «не найдено» один раз повторяется suggest по оригиналу.
  * Страница фильма: если включено, ставится нативный бейдж «KP» (поле kp_rating)
@@ -55,7 +56,7 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.4';
+  var VERSION = '1.8.5';
 
   var CACHE_PREFIX = 'kpr15_'; // v1.8: ё→е в нормализации — ключи кеша сменились
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
@@ -513,10 +514,11 @@
 
   /* ================= применение к данным (до отрисовки) ================= */
 
+  // Нулевой или отсутствующий TMDB-рейтинг не мешает: рейтинг придёт из КП.
   function isPatchable(item) {
     return item && typeof item == 'object'
-      && (item.poster_path || item.backdrop_path || item.release_date || item.first_air_date)
-      && typeof item.vote_average != 'undefined';
+      && (item.title || item.name || item.original_title || item.original_name)
+      && (item.poster_path || item.backdrop_path || item.release_date || item.first_air_date);
   }
 
   function isFull(item) {
