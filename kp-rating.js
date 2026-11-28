@@ -1,5 +1,5 @@
 /**
- * Lampa плагин «Кинопоиск рейтинг» v1.8.3
+ * Lampa плагин «Кинопоиск рейтинг» v1.8.4
  * Заменяет рейтинг TMDB на карточках рейтингом Кинопоиска.
  *
  * ВАЖНО (v1.3.0): в реальном клиенте Lampa (3.4.4) событие request_secuses
@@ -47,13 +47,15 @@
  * могут расходиться на ±1 («Грязные деньги» — 2026 на карточке, 2025 в КП) —
  * база ищет и в соседних файлах года; точное совпадение года приоритетнее,
  * соседний год отдаёт только позитивный рейтинг (без «–»).
+ * v1.8.4: база и сопоставление кандидатов учитывают original_title/name;
+ * при подтверждённом «не найдено» один раз повторяется suggest по оригиналу.
  * Страница фильма: если включено, ставится нативный бейдж «KP» (поле kp_rating)
  * из кеша — обычно рейтинги на странице фильма уже показывает другой плагин.
  */
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.3';
+  var VERSION = '1.8.4';
 
   var CACHE_PREFIX = 'kpr15_'; // v1.8: ё→е в нормализации — ключи кеша сменились
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
@@ -104,7 +106,8 @@
   var regByKey = {};    // ключ поиска ('i<id>' | 't<title>|<year>') -> entry
   var inflight = {};    // ключ поиска -> true, запрос в полёте
 
-  function regEntry(id, title, year) {
+  // Название для DOM/ключей по-прежнему одно. Для поиска сохраняем оба варианта.
+  function regEntry(id, title, year, altTitle) {
     var e = regById[id];
     if (!e) {
       var t = norm(title);
@@ -125,7 +128,21 @@
         list.push(e);
       }
     }
+    if (altTitle && norm(altTitle) != norm(title)) e.altTitle = altTitle;
     return e;
+  }
+
+  function alternateTitle(item) {
+    return item.original_title || item.original_name || '';
+  }
+
+  function searchItem(item, title) {
+    var copy = {};
+    for (var k in item) copy[k] = item[k];
+    copy.title = title;
+    copy.year = item.year || yearOf(item);
+    copy.originalTitle = alternateTitle(item);
+    return copy;
   }
 
   function keyOfId(id) { return 'i' + id; }
@@ -298,7 +315,8 @@
   }
 
   // film: { nameRu, nameEn, year }
-  function score(tmdbTitle, tmdbYear, film) {
+  // Второе название участвует только в match-баллах и не удваивает год.
+  function score(tmdbTitle, tmdbYear, film, alternate) {
     var s = 0;
     var names = [];
     if (film.nameRu) names.push(norm(film.nameRu));
@@ -314,6 +332,10 @@
     if (tmdbYear && ky) {
       var d = Math.abs(tmdbYear - ky);
       if (d == 0) s += 4; else if (d == 1) s += 2; else if (d > 3) s -= 4;
+    }
+    if (alternate) {
+      var a = score(alternate, tmdbYear, film);
+      if (a > s) s = a;
     }
     return s;
   }
@@ -332,7 +354,7 @@
   function pick(cands, done) {
     var best = null, bestScore = 0;
     cands.forEach(function (c) {
-      var sc = score(titleOf(c.item), yearOf(c.item), c.film);
+      var sc = score(titleOf(c.item), yearOf(c.item), c.film, c.item.originalTitle);
       if (sc > bestScore) { bestScore = sc; best = c; }
     });
     if (best && bestScore >= 6 && best.active !== false) {
@@ -346,6 +368,22 @@
   function kpRating(item, done) {
     var title = titleOf(item);
     if (!title) return done(0);
+    var alt = alternateTitle(item);
+    var alternateUsed = false;
+    function finish(rating, votes) {
+      // Альтернатива нужна только при ответе «не нашли», а не при сбое сети.
+      if (rating === 0 && !alternateUsed && alt && norm(alt) != norm(title)) {
+        alternateUsed = true;
+        item.original_title = title;
+        item.original_name = '';
+        item.title = alt;
+        item.name = '';
+        item.originalTitle = title;
+        dbg('retry original title', alt);
+        return kpRating(item, done);
+      }
+      done(rating, votes);
+    }
     var src = source();
     if (Date.now() < pausedUntil) return done(undefined); // временная пауза сервера
 
@@ -384,7 +422,7 @@
           if (m && m.movie) cands.push(candGql(m.movie));
         });
         cands.forEach(function (c) { c.item = item; });
-        pick(cands, done);
+        pick(cands, finish);
       });
     } else if (src == SRC.kpd) {
       net('https://api.poiskkino.dev/v1.4/movie/search?limit=10&page=1&query=' + encodeURIComponent(title),
@@ -395,7 +433,7 @@
           ((data && data.docs) || []).forEach(function (d) {
             cands.push({ item: item, film: { nameRu: d.name, nameEn: d.alternativeName, year: d.year }, rating: d.rating && (d.rating.kp || d.rating.kinopoisk), votes: d.rating && (d.rating.kpVote || d.rating.kinopoiskVoteCount), active: true });
           });
-          pick(cands, done);
+          pick(cands, finish);
         });
     } else { // kinopoiskapiunofficial.tech
       net('https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword?keyword=' + encodeURIComponent(title),
@@ -407,7 +445,7 @@
           films.forEach(function (f) {
             cands.push({ item: item, film: { nameRu: f.nameRu, nameEn: f.nameEn, year: parseInt(f.year, 10) || 0 }, rating: f.ratingKinopoisk || f.rating || (f.rating && f.rating.kp), votes: f.ratingKinopoiskVoteCount || (f.rating && f.rating.kpVote), active: true });
           });
-          pick(cands, done);
+          pick(cands, finish);
         });
     }
   }
@@ -460,7 +498,7 @@
         // база авторитетна: если файл года уже загружен и содержит фильм,
         // её значение важнее ответа suggest (закрывает гонку «suggest затёр базу»)
         try {
-          var db = dbSync(item.title, item.year);
+          var db = dbSync(item.title, item.year, item.originalTitle);
           if (db && db.hit) { rating = db.r; votes = 0; }
         } catch (er) {}
         cacheSet(key, { r: rating || 0, v: votes || 0, t: Date.now() });
@@ -605,13 +643,13 @@
       if (!e || !e.year) continue;
       var dd = Math.abs(e.year - year);
       if (dd > 1) continue;
-      var rec = f[norm(e.title)];
+      var rec = f[norm(e.title)] || (e.altTitle && f[norm(e.altTitle)]);
       if (!rec) continue;
       var r = rec[0];
       if (dd > 0) {
         if (!(r > 0)) continue; // соседний год — только позитивный рейтинг
         var fe = dbYears[e.year];
-        if (fe && fe !== 'load' && fe !== 'none' && fe[norm(e.title)]) continue; // точный год уже ответил
+        if (fe && fe !== 'load' && fe !== 'none' && (fe[norm(e.title)] || (e.altTitle && fe[norm(e.altTitle)]))) continue; // точный год уже ответил
       }
       if (r > 0) { e.r = r; e.v = 0; e.done = true; }
       else { e.r = 0; e.done = true; } // в каталоге есть, рейтинга нет — подтверждённое «–»
@@ -631,13 +669,14 @@
   // сдвиг уже принимает (+2 к score за год ±1) — база делает то же: сперва точный
   // год, затем соседние. Пока точный файл грузится — по соседним не гадаем;
   // соседний год отдаёт только позитивный рейтинг.
-  function dbSync(title, year) {
+  function dbSync(title, year, alternate) {
     if (!dbOn() || !year) return null;
     var key = norm(title);
     dbEnsureYear(year);
     var f0 = dbYears[year];
     if (f0 === 'load') return null; // точный файл в полёте — ждём его, не гадаем
     if (f0 && f0 !== 'none' && f0[key]) return { hit: true, r: f0[key][0] };
+    if (alternate && norm(alternate) != key) return dbSync(alternate, year);
     var ys = [year - 1, year + 1];
     for (var i = 0; i < ys.length; i++) {
       var y = ys[i];
@@ -683,12 +722,12 @@
       items.forEach(function (item) {
         var title = titleOf(item);
         var year = yearOf(item);
-        var en = regEntry(item.id, title, year);
+        var en = regEntry(item.id, title, year, alternateTitle(item));
         var key = keyOfId(item.id);
         if (regByKey[key] != en) regByKey[key] = en;
         // общая база по годам: мгновенный ответ без запроса к Кинопоиску
         var db = null;
-        try { db = dbSync(title, year); } catch (e) { dbg('db sync err', (e && e.message) || e); }
+        try { db = dbSync(title, year, alternateTitle(item)); } catch (e) { dbg('db sync err', (e && e.message) || e); }
         if (db && db.hit) {
           en.r = db.r; en.v = 0; en.done = true;
           applyItem(item, db.r);
@@ -711,11 +750,11 @@
           applyItem(item, c.r);
           // периодическое обновление: запись старше REFRESH_AFTER — тихо перезапросить
           if (c.r > 0 && c.t && Date.now() - c.t > REFRESH_AFTER * 1000) {
-            fetchAndStore({ id: item.id, title: title, year: year }, key);
+            fetchAndStore(searchItem(item, title), key);
           }
         } else {
           // карточки без кеша: фоновый поиск; когда придёт ответ — допатчим DOM
-          lookup({ id: item.id, title: title, year: year }, key);
+          lookup(searchItem(item, title), key);
         }
       });
     } catch (err) {
@@ -776,7 +815,7 @@
       if (d && typeof d == 'object') {
         var t = d.title || d.name || d.original_title || d.original_name || '';
         var y = parseInt(((d.release_date || d.first_air_date || d.year || '') + '').slice(0, 4), 10) || 0;
-        if (t) return { title: (t + '').trim(), year: y, id: d.id };
+        if (t) return { title: (t + '').trim(), year: y, id: d.id, originalTitle: alternateTitle(d) };
       }
     } catch (e) {}
     try {
@@ -908,12 +947,12 @@
       if (regByKey[key] || (idKey && regByKey[idKey])) return;
       var c = idKey ? cacheGet(idKey) : null;
       if (!c) c = cacheGet(key);
-      var e2 = regEntry(hasId ? info.id : 'dom:' + key, title, year);
+      var e2 = regEntry(hasId ? info.id : 'dom:' + key, title, year, info.originalTitle);
       regByKey[key] = e2;
       if (idKey) regByKey[idKey] = e2;
       // база по годам: мгновенный ответ без запроса к Кинопоиску
       var db = null;
-      try { db = dbSync(title, year); } catch (er) { dbg('db sync err', (er && er.message) || er); }
+      try { db = dbSync(title, year, info.originalTitle); } catch (er) { dbg('db sync err', (er && er.message) || er); }
       if (db && db.hit) {
         e2.r = db.r; e2.v = 0; e2.done = true;
         cacheSet(key, { r: db.r, v: 0, t: Date.now() });
@@ -923,7 +962,7 @@
         e2.r = c.r; e2.v = c.v || 0; e2.done = true;
         patchCard(card);
       } else {
-        lookup({ id: hasId ? info.id : 'dom:' + key, title: title, year: year }, idKey || key);
+        lookup(searchItem({ id: hasId ? info.id : 'dom:' + key, original_title: info.originalTitle, title: title, year: year }, title), idKey || key);
       }
     } catch (e) {}
   }
