@@ -29,7 +29,7 @@ test('old source indexes migrate; valid domains remain unchanged', () => {
 });
 
 test('legacy negative-cache keys are purged at startup', () => {
-  const keys = ['kpr15_i42','kpr15_dbman','kpr16_i42'];
+  const keys = ['kpr15_i42','kpr16_dbman','kpr17_i42'];
   const removed = [];
   const store = {
     length: keys.length,
@@ -40,5 +40,5 @@ test('legacy negative-cache keys are purged at startup', () => {
   };
   const Lampa = {Listener: {follow() {}}, Storage: {field() {return true;}}, SettingsApi: {addComponent() {}, addParam() {}}};
   vm.runInNewContext(plugin, {window: {Lampa, localStorage: store}});
-  assert.deepEqual(removed.sort(), ['kpr15_dbman','kpr15_i42']);
+  assert.deepEqual(removed.sort(), ['kpr15_i42','kpr16_dbman']);
 });

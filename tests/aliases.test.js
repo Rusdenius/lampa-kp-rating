@@ -30,7 +30,7 @@ async function run(item, network, years) {
   };
   const manifest = {};
   (years || [1989, 2018]).forEach(function (y) { manifest[y] = {n:1}; });
-  const store = {getItem(k) {if(k==='kpr16_dbman')return JSON.stringify({t:Date.now(),years:manifest});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
+  const store = {getItem(k) {if(k==='kpr17_dbman')return JSON.stringify({t:Date.now(),years:manifest});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
   vm.runInNewContext(src,{window:{Lampa,localStorage:store,AndroidJS:{}},console,setTimeout,clearTimeout});
   const originalHttp=Lampa.Android.httpReq;
   Lampa.Android.httpReq=(p,c)=>{requests.push(p.url);originalHttp(p,c);};
@@ -58,7 +58,16 @@ test('exact-year unrated namesake must not hide a rated film in an adjacent year
     assert.fail('suggest must not be needed');
   }, [1989,1990]);
   assert.equal(result.item.vote_average,8.084);
-  assert.equal(JSON.parse(result.cache.kpr16_i42).r,8.084);
+  assert.equal(JSON.parse(result.cache.kpr17_i42).r,8.084);
+});
+
+test('source-provided KP rating wins over a zero dataset record and never triggers suggest', async () => {
+  const result=await run({id:42,title:'Голодные игры: Рассвет жатвы',release_date:'2026-11-18',vote_average:7.804,kp_rating:'7.6'},(p,c)=>{
+    if(yearFixture(p,c))return;
+    assert.fail('suggest must not be needed for a card that already has kp_rating');
+  }, [2025,2026,2027]);
+  assert.equal(result.item.vote_average,7.6);
+  assert.equal(result.item.kp_rating,'7.6');
 });
 
 test('a card without a TMDB vote_average still gets the KP rating', async () => {
@@ -67,7 +76,7 @@ test('a card without a TMDB vote_average still gets the KP rating', async () => 
     assert.fail('suggest must not be needed');
   });
   assert.equal(result.item.vote_average,8.084);
-  assert.ok(result.cache.kpr16_i42);
+  assert.ok(result.cache.kpr17_i42);
 });
 
 test('original-title suggest retry rescues Mother with no network retry after success', async () => {
@@ -79,5 +88,5 @@ test('original-title suggest retry rescues Mother with no network retry after su
     if(q==='Мать')return c.complite({data:{suggest:{top:{movies:[{movie:{id:1,title:{russian:'Мать'},productionYear:2009,rating:{kinopoisk:{value:7.35,isActive:true}}}}]}}}});
     assert.fail('unexpected query '+q);
   });
-  assert.deepEqual(queries,['Мать','Mamma'],JSON.stringify(result.requests));assert.equal(result.cache.kpr16_i42, JSON.stringify({r:8.1,v:0,t:JSON.parse(result.cache.kpr16_i42).t}));
+  assert.deepEqual(queries,['Мать','Mamma'],JSON.stringify(result.requests));assert.equal(result.cache.kpr17_i42, JSON.stringify({r:8.1,v:0,t:JSON.parse(result.cache.kpr17_i42).t}));
 });

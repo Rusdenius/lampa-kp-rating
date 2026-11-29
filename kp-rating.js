@@ -1,5 +1,5 @@
 /**
- * Lampa плагин «Кинопоиск рейтинг» v1.8.6
+ * Lampa плагин «Кинопоиск рейтинг» v1.8.7
  * Заменяет рейтинг TMDB на карточках рейтингом Кинопоиска.
  *
  * ВАЖНО (v1.3.0): в реальном клиенте Lampa (3.4.4) событие request_secuses
@@ -47,6 +47,8 @@
  * могут расходиться на ±1 («Грязные деньги» — 2026 на карточке, 2025 в КП) —
  * база ищет и в соседних файлах года; точное совпадение года приоритетнее,
  * соседний год отдаёт только позитивный рейтинг (без «–»).
+ * v1.8.7: рейтинг КП уже в данных «Релизов» (kp_rating) — он первичен, не даёт
+ * прочерков и лишних запросов; кеш очищается (префикс kpr17_).
  * v1.8.6: нулевая запись точного года больше не скрывает рейтинг из соседнего
  * года; кеш очищается от устаревших прочерков (префикс kpr16_).
  * v1.8.5: не отбрасывать карточки с отсутствующим/нулевым TMDB-рейтингом.
@@ -58,9 +60,9 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.6';
+  var VERSION = '1.8.7';
 
-  var CACHE_PREFIX = 'kpr16_'; // v1.8: ё→е в нормализации — ключи кеша сменились
+  var CACHE_PREFIX = 'kpr17_'; // v1.8.7: источник с kp_rating теперь авторитетен — ключи сменились
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
   var CACHE_TTL_NEG = 60 * 60 * 24;     // сутки для «не найдено»
   var REFRESH_AFTER = 60 * 60 * 24 * 3; // 3 дня — фоновое обновление найденного
@@ -482,6 +484,12 @@
     enqueue(function (next) {
       kpRating(item, function (rating, votes) {
         delete inflight[key];
+        var current = regByKey[key];
+        if (current && current.locked) { // пока ответил источник с kp_rating — suggestions не перезаписываем
+          dbg('skip locked', key);
+          next();
+          return;
+        }
         if (rating === undefined || rating === null) {
           dbg('skip (error)', key, 'кеш и бейдж не тронуты');
           next();
@@ -538,6 +546,26 @@
     } else {
       item.vote_average = rating;
     }
+  }
+
+  // «Цифровые релизы» (CUB) уже присылают рейтинг Кинопоиска в kp_rating.
+  // Это актуальное значение с самого источника: оно первично и снимает и
+  // «прочерк» от нулевой записи базы, и сотни лишних запросов suggest.
+  function sourceRating(item) {
+    try {
+      var r = parseFloat((item && (item.kp_rating || item.kinopoisk_rating)) + '');
+      if (!(r > 0)) return 0;
+      r = Math.round(r * 10) / 10;
+      return r >= 10 ? 10 : r;
+    } catch (e) { return 0; }
+  }
+
+  function applySourceRating(entry, item, rating) {
+    entry.r = rating;
+    entry.v = 0;
+    entry.done = true;
+    entry.locked = true; // база и suggest не перезаписывают актуальное значение источника
+    applyItem(item, rating);
   }
 
   /* ================= общая база рейтингов (по годам, GitHub Pages) ================= */
@@ -622,15 +650,21 @@
       // Если после применения файла года остались нерешённые записи этого года —
       // возможно, они в соседних файлах (год КП и год карточки сдвинуты на ±1)
       var open = 0;
+      var recheck = {};
       for (var rk in regById) {
         var re = regById[rk];
-        if (re && re.year == year && !re.done) open++;
+        if (!re || re.done || re.locked) continue;
+        if (re.year == year) {
+          open++;
+          dbEnsureYear(year - 1);
+          dbEnsureYear(year + 1);
+        } else if (Math.abs(re.year - year) == 1) {
+          // этот файл только что пришёл: перепроверим точный год соседних записей,
+          // иначе нулевые записи остаются нерешёнными навсегда (родной рейтинг TMDB)
+          recheck[re.year] = 1;
+        }
       }
-      if (open) {
-        dbg('db year open', year, open, '— ask neighbors');
-        dbEnsureYear(year - 1);
-        dbEnsureYear(year + 1);
-      }
+      for (var ry in recheck) dbApply(parseInt(ry, 10));
     });
   }
 
@@ -678,6 +712,7 @@
     for (var k in regById) {
       var e = regById[k];
       if (!e || !e.year) continue;
+      if (e.locked) continue; // рейтинг пришел с самого источника (kp_rating) — не перезаписываем
       var dd = Math.abs(e.year - year);
       if (dd > 1) continue;
       var keys = dbKeys(e.title, e.altTitle);
@@ -774,6 +809,14 @@
         var en = regEntry(item.id, title, year, alternateTitle(item));
         var key = keyOfId(item.id);
         if (regByKey[key] != en) regByKey[key] = en;
+        // «Цифровые релизы» CUB присылают KP-рейтинг прямо в данных — не ищем повторно
+        var sr = sourceRating(item);
+        if (sr > 0) {
+          applySourceRating(en, item, sr);
+          cacheSet(key, { r: sr, v: 0, t: Date.now() });
+          dbg('source kp_rating', key, sr);
+          return;
+        }
         // общая база по годам: мгновенный ответ без запроса к Кинопоиску
         var db = null;
         try { db = dbSync(title, year, alternateTitle(item)); } catch (e) { dbg('db sync err', (e && e.message) || e); }
@@ -865,7 +908,7 @@
       if (d && typeof d == 'object') {
         var t = d.title || d.name || d.original_title || d.original_name || '';
         var y = parseInt(((d.release_date || d.first_air_date || d.year || '') + '').slice(0, 4), 10) || 0;
-        if (t) return { title: (t + '').trim(), year: y, id: d.id, originalTitle: alternateTitle(d) };
+        if (t) return { title: (t + '').trim(), year: y, id: d.id, originalTitle: alternateTitle(d), kpRating: sourceRating(d), data: d };
       }
     } catch (e) {}
     try {
@@ -984,7 +1027,14 @@
     try {
       patchCard(card);
       var en = resolveCard(card);
-      if (en) return;
+      if (en) {
+        var sr0 = sourceRating(card.card_data);
+        if (sr0 > 0 && !(en.r > 0)) {
+          en.r = sr0; en.v = 0; en.done = true; en.locked = true;
+          patchCard(card);
+        }
+        return;
+      }
       // карточка не из реестра (клиент отдал список из своего кеша — например,
       // «Избранное» — без request_secuses): ищем сами
       var info = cardInfo(card);
@@ -1000,6 +1050,13 @@
       var e2 = regEntry(hasId ? info.id : 'dom:' + key, title, year, info.originalTitle);
       regByKey[key] = e2;
       if (idKey) regByKey[idKey] = e2;
+      if (info.kpRating > 0) {
+        e2.r = info.kpRating; e2.v = 0; e2.done = true; e2.locked = true;
+        cacheSet(key, { r: info.kpRating, v: 0, t: Date.now() });
+        if (idKey) cacheSet(idKey, { r: info.kpRating, v: 0, t: Date.now() });
+        patchCard(card);
+        return;
+      }
       // база по годам: мгновенный ответ без запроса к Кинопоиску
       var db = null;
       try { db = dbSync(title, year, info.originalTitle); } catch (er) { dbg('db sync err', (er && er.message) || er); }
@@ -1147,14 +1204,14 @@
 
   /* ================= запуск ================= */
 
-  // v1.7: kpr13_*, v1.8: kpr14_* (ключи без ё→е), v1.8.6: kpr15_* (прочерки
-  // от нулевых записей точного года) — вычищаем полностью
+  // v1.7: kpr13_*, v1.8: kpr14_* (ключи без ё), v1.8.6: kpr15_* (прочерки
+  // от нуля точного года), v1.8.7: kpr16_* — вычищаем полностью
   function purgeLegacy() {
     try {
       var kill = [];
       for (var i = 0; i < global.localStorage.length; i++) {
         var k = global.localStorage.key(i);
-        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0 || k.indexOf('kpr15_') == 0)) kill.push(k);
+        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0 || k.indexOf('kpr15_') == 0 || k.indexOf('kpr16_') == 0)) kill.push(k);
       }
       kill.forEach(function (k) { global.localStorage.removeItem(k); });
       if (kill.length) dbg('legacy purged:', kill.length);
