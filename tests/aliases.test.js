@@ -21,14 +21,16 @@ test('title fields include the alternative', () => {
   assert.equal(titleOf(movie('Мать','Mother')), 'Мать');
 });
 
-async function run(item, network) {
+async function run(item, network, years) {
   const handlers = {}, cache = {}, requests = [];
   const Lampa = {
     Listener: {follow(k,f) {handlers[k]=f;}},
     Storage: {field(k) {if(['kpr_replace','kpr_snapshot','kpr_colors','kpr_debug'].includes(k))return k==='kpr_snapshot' ? item.snapshot !== false : true;if(k==='kpr_source')return 'kinopoisk.ru';}},
     Manifest: {}, Noty: {show() {}}, Android: {httpReq: network}
   };
-  const store = {getItem(k) {if(k==='kpr15_dbman')return JSON.stringify({t:Date.now(),years:{1989:{n:1},2018:{n:1}}});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
+  const manifest = {};
+  (years || [1989, 2018]).forEach(function (y) { manifest[y] = {n:1}; });
+  const store = {getItem(k) {if(k==='kpr16_dbman')return JSON.stringify({t:Date.now(),years:manifest});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
   vm.runInNewContext(src,{window:{Lampa,localStorage:store,AndroidJS:{}},console,setTimeout,clearTimeout});
   const originalHttp=Lampa.Android.httpReq;
   Lampa.Android.httpReq=(p,c)=>{requests.push(p.url);originalHttp(p,c);};
@@ -50,13 +52,22 @@ test('a zero TMDB rating also passes the list filter', async () => {
   });
   assert.equal(result.item.vote_average,8.084);
 });
+test('exact-year unrated namesake must not hide a rated film in an adjacent year', async () => {
+  const result = await run({id:42,title:'Мать',release_date:'1990-01-01',vote_average:7}, (p,c)=>{
+    if(yearFixture(p,c))return;
+    assert.fail('suggest must not be needed');
+  }, [1989,1990]);
+  assert.equal(result.item.vote_average,8.084);
+  assert.equal(JSON.parse(result.cache.kpr16_i42).r,8.084);
+});
+
 test('a card without a TMDB vote_average still gets the KP rating', async () => {
   const result = await run({id:42,title:'Мать',release_date:'1989-01-01',vote_average:undefined}, (p,c)=>{
     if(yearFixture(p,c))return;
     assert.fail('suggest must not be needed');
   });
   assert.equal(result.item.vote_average,8.084);
-  assert.ok(result.cache.kpr15_i42);
+  assert.ok(result.cache.kpr16_i42);
 });
 
 test('original-title suggest retry rescues Mother with no network retry after success', async () => {
@@ -68,5 +79,5 @@ test('original-title suggest retry rescues Mother with no network retry after su
     if(q==='Мать')return c.complite({data:{suggest:{top:{movies:[{movie:{id:1,title:{russian:'Мать'},productionYear:2009,rating:{kinopoisk:{value:7.35,isActive:true}}}}]}}}});
     assert.fail('unexpected query '+q);
   });
-  assert.deepEqual(queries,['Мать','Mamma'],JSON.stringify(result.requests));assert.equal(result.cache.kpr15_i42, JSON.stringify({r:8.1,v:0,t:JSON.parse(result.cache.kpr15_i42).t}));
+  assert.deepEqual(queries,['Мать','Mamma'],JSON.stringify(result.requests));assert.equal(result.cache.kpr16_i42, JSON.stringify({r:8.1,v:0,t:JSON.parse(result.cache.kpr16_i42).t}));
 });

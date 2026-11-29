@@ -27,3 +27,18 @@ test('credential change does not throw', () => boot().entries.kpr_apikey.onChang
 test('old source indexes migrate; valid domains remain unchanged', () => {
   domains.forEach((v,i) => {assert.equal(boot(String(i)).store.kpr_source,v); assert.equal(boot(v).store.kpr_source,v);});
 });
+
+test('legacy negative-cache keys are purged at startup', () => {
+  const keys = ['kpr15_i42','kpr15_dbman','kpr16_i42'];
+  const removed = [];
+  const store = {
+    length: keys.length,
+    key(i) {return keys[i];},
+    getItem(k) {return keys.includes(k) ? '{}' : null;},
+    setItem() {},
+    removeItem(k) {removed.push(k);}
+  };
+  const Lampa = {Listener: {follow() {}}, Storage: {field() {return true;}}, SettingsApi: {addComponent() {}, addParam() {}}};
+  vm.runInNewContext(plugin, {window: {Lampa, localStorage: store}});
+  assert.deepEqual(removed.sort(), ['kpr15_dbman','kpr15_i42']);
+});

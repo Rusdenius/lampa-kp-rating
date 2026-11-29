@@ -1,5 +1,5 @@
 /**
- * Lampa плагин «Кинопоиск рейтинг» v1.8.5
+ * Lampa плагин «Кинопоиск рейтинг» v1.8.6
  * Заменяет рейтинг TMDB на карточках рейтингом Кинопоиска.
  *
  * ВАЖНО (v1.3.0): в реальном клиенте Lampa (3.4.4) событие request_secuses
@@ -47,6 +47,8 @@
  * могут расходиться на ±1 («Грязные деньги» — 2026 на карточке, 2025 в КП) —
  * база ищет и в соседних файлах года; точное совпадение года приоритетнее,
  * соседний год отдаёт только позитивный рейтинг (без «–»).
+ * v1.8.6: нулевая запись точного года больше не скрывает рейтинг из соседнего
+ * года; кеш очищается от устаревших прочерков (префикс kpr16_).
  * v1.8.5: не отбрасывать карточки с отсутствующим/нулевым TMDB-рейтингом.
  * v1.8.4: база и сопоставление кандидатов учитывают original_title/name;
  * при подтверждённом «не найдено» один раз повторяется suggest по оригиналу.
@@ -56,9 +58,9 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.5';
+  var VERSION = '1.8.6';
 
-  var CACHE_PREFIX = 'kpr15_'; // v1.8: ё→е в нормализации — ключи кеша сменились
+  var CACHE_PREFIX = 'kpr16_'; // v1.8: ё→е в нормализации — ключи кеша сменились
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
   var CACHE_TTL_NEG = 60 * 60 * 24;     // сутки для «не найдено»
   var REFRESH_AFTER = 60 * 60 * 24 * 3; // 3 дня — фоновое обновление найденного
@@ -500,6 +502,7 @@
         // её значение важнее ответа suggest (закрывает гонку «suggest затёр базу»)
         try {
           var db = dbSync(item.title, item.year, item.originalTitle);
+          if (db && db.pending) { next(); return; } // соседний год ещё грузится — кеш не трогаем
           if (db && db.hit) { rating = db.r; votes = 0; }
         } catch (er) {}
         cacheSet(key, { r: rating || 0, v: votes || 0, t: Date.now() });
@@ -636,6 +639,38 @@
   // приоритетнее соседнего: если файл года карточки уже ответил этим же
   // названием — соседний год его не перезаписывает. Соседний год подтверждает
   // только позитивный рейтинг («–» из соседнего года не ставим).
+  function dbKeys(title, alternate) {
+    var keys = [norm(title)];
+    if (alternate && norm(alternate) != keys[0]) keys.push(norm(alternate));
+    return keys;
+  }
+
+  function dbRecord(f, keys) {
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] && f[keys[i]]) return f[keys[i]];
+    }
+    return null;
+  }
+
+  // Точный год с нулём может быть другим фильмом с тем же названием («Мать»
+  // 1990 в базе есть, но без рейтинга, а нужный фильм — 1989 с рейтингом).
+  // Пока соседние файлы грузятся, не объявляем «–» и не пишем негативный кеш.
+  function dbAdjacent(keys, year) {
+    var pending = false;
+    var ys = [year - 1, year + 1];
+    for (var i = 0; i < ys.length; i++) {
+      var y = ys[i];
+      if (!y) continue;
+      dbEnsureYear(y);
+      var f = dbYears[y];
+      if (f === 'load') { pending = true; continue; }
+      if (!f || f === 'none') continue;
+      var rec = dbRecord(f, keys);
+      if (rec && rec[0] > 0) return { hit: true, r: rec[0], y: y };
+    }
+    return pending ? { pending: true } : null;
+  }
+
   function dbApply(year) {
     var f = dbYears[year];
     if (!f || f === 'load') return;
@@ -645,20 +680,30 @@
       if (!e || !e.year) continue;
       var dd = Math.abs(e.year - year);
       if (dd > 1) continue;
-      var rec = f[norm(e.title)] || (e.altTitle && f[norm(e.altTitle)]);
+      var keys = dbKeys(e.title, e.altTitle);
+      var rec = dbRecord(f, keys);
       if (!rec) continue;
       var r = rec[0];
       if (dd > 0) {
         if (!(r > 0)) continue; // соседний год — только позитивный рейтинг
         var fe = dbYears[e.year];
-        if (fe && fe !== 'load' && fe !== 'none' && (fe[norm(e.title)] || (e.altTitle && fe[norm(e.altTitle)]))) continue; // точный год уже ответил
+        var exact = fe && fe !== 'load' && fe !== 'none' ? dbRecord(fe, keys) : null;
+        if (exact && exact[0] > 0) continue; // точный год с рейтингом приоритетнее
       }
-      if (r > 0) { e.r = r; e.v = 0; e.done = true; }
+      var finalR = r;
+      if (!(r > 0)) {
+        // в точном году запись есть, но рейтинг 0 — это может быть другой
+        // фильм с тем же названием; позитивный рейтинг соседнего года важнее
+        var adj = dbAdjacent(keys, e.year);
+        if (adj && adj.hit) finalR = adj.r;
+        else if (adj && adj.pending) continue; // ждём соседний файл, «–» не ставим
+      }
+      if (finalR > 0) { e.r = finalR; e.v = 0; e.done = true; }
       else { e.r = 0; e.done = true; } // в каталоге есть, рейтинга нет — подтверждённое «–»
       var idKey = keyOfId(e.id);
-      if (regByKey[idKey]) cacheSet(idKey, { r: r, v: 0, t: Date.now() });
+      if (regByKey[idKey]) cacheSet(idKey, { r: finalR, v: 0, t: Date.now() });
       var tKey = keyOfTitle(e.title, e.year);
-      if (regByKey[tKey]) cacheSet(tKey, { r: r, v: 0, t: Date.now() });
+      if (regByKey[tKey]) cacheSet(tKey, { r: finalR, v: 0, t: Date.now() });
       n++;
     }
     dbg('db apply', year, n);
@@ -673,22 +718,24 @@
   // соседний год отдаёт только позитивный рейтинг.
   function dbSync(title, year, alternate) {
     if (!dbOn() || !year) return null;
-    var key = norm(title);
+    var keys = dbKeys(title, alternate);
     dbEnsureYear(year);
     var f0 = dbYears[year];
     if (f0 === 'load') return null; // точный файл в полёте — ждём его, не гадаем
-    if (f0 && f0 !== 'none' && f0[key]) return { hit: true, r: f0[key][0] };
-    if (alternate && norm(alternate) != key) return dbSync(alternate, year);
-    var ys = [year - 1, year + 1];
-    for (var i = 0; i < ys.length; i++) {
-      var y = ys[i];
-      if (!y) continue;
-      dbEnsureYear(y);
-      var f = dbYears[y];
-      if (!f || f === 'load' || f === 'none') continue;
-      var rec = f[key];
-      if (rec && rec[0] > 0) return { hit: true, r: rec[0], y: y };
+    if (f0 && f0 !== 'none') {
+      var exact = dbRecord(f0, keys);
+      if (exact) {
+        if (exact[0] > 0) return { hit: true, r: exact[0] };
+        // в точном году запись с нулём: сначала ищем рейтинг в соседних годах
+        var near = dbAdjacent(keys, year);
+        if (near && near.hit) return near;
+        if (near && near.pending) return { pending: true };
+        return { hit: true, r: 0 };
+      }
     }
+    var adj = dbAdjacent(keys, year);
+    if (adj && adj.hit) return adj;
+    if (adj && adj.pending) return { pending: true };
     return null;
   }
 
@@ -730,6 +777,7 @@
         // общая база по годам: мгновенный ответ без запроса к Кинопоиску
         var db = null;
         try { db = dbSync(title, year, alternateTitle(item)); } catch (e) { dbg('db sync err', (e && e.message) || e); }
+        if (db && db.pending) return; // ждём соседний год — не пишем негативный кеш
         if (db && db.hit) {
           en.r = db.r; en.v = 0; en.done = true;
           applyItem(item, db.r);
@@ -955,6 +1003,7 @@
       // база по годам: мгновенный ответ без запроса к Кинопоиску
       var db = null;
       try { db = dbSync(title, year, info.originalTitle); } catch (er) { dbg('db sync err', (er && er.message) || er); }
+      if (db && db.pending) return; // ждём соседний год — не ставим «–»
       if (db && db.hit) {
         e2.r = db.r; e2.v = 0; e2.done = true;
         cacheSet(key, { r: db.r, v: 0, t: Date.now() });
@@ -1098,14 +1147,14 @@
 
   /* ================= запуск ================= */
 
-  // v1.7: kpr13_* (ошибочные записи), v1.8: kpr14_* (ключи без ё→е-нормализации
-  // и без разрешения коллизий базы) — вычищаем полностью
+  // v1.7: kpr13_*, v1.8: kpr14_* (ключи без ё→е), v1.8.6: kpr15_* (прочерки
+  // от нулевых записей точного года) — вычищаем полностью
   function purgeLegacy() {
     try {
       var kill = [];
       for (var i = 0; i < global.localStorage.length; i++) {
         var k = global.localStorage.key(i);
-        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0)) kill.push(k);
+        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0 || k.indexOf('kpr15_') == 0)) kill.push(k);
       }
       kill.forEach(function (k) { global.localStorage.removeItem(k); });
       if (kill.length) dbg('legacy purged:', kill.length);
