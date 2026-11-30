@@ -48,7 +48,7 @@
  * база ищет и в соседних файлах года; точное совпадение года приоритетнее,
  * соседний год отдаёт только позитивный рейтинг (без «–»).
  * v1.8.7: рейтинг КП уже в данных «Релизов» (kp_rating) — он первичен, не даёт
- * прочерков и лишних запросов; кеш очищается (префикс kpr18_).
+ * прочерков и лишних запросов; кеш очищается (префикс kpr19_).
  * v1.8.6: нулевая запись точного года больше не скрывает рейтинг из соседнего
  * года; кеш очищается от устаревших прочерков (префикс kpr16_).
  * v1.8.5: не отбрасывать карточки с отсутствующим/нулевым TMDB-рейтингом.
@@ -60,9 +60,9 @@
 (function (global) {
   'use strict';
 
-  var VERSION = '1.8.8';
+  var VERSION = '1.8.9';
 
-  var CACHE_PREFIX = 'kpr18_'; // v1.8.8: обновлены записи базы 2025/2026 — ключи сменились
+  var CACHE_PREFIX = 'kpr19_'; // v1.8.9: подтверждённый нерейтинг теперь рисует «–» и без бейджа TMDB
   var CACHE_TTL = 60 * 60 * 24 * 30;    // 30 дней — абсолютный потолок записи
   var CACHE_TTL_NEG = 60 * 60 * 24;     // сутки для «не найдено»
   var REFRESH_AFTER = 60 * 60 * 24 * 3; // 3 дня — фоновое обновление найденного
@@ -970,8 +970,20 @@
         colorize(badge);
         return true;
       }
-      if (en && en.done && badge) {
-        // поиск завершён, рейтинга Кинопоиска нет — символ вместо рейтинга TMDB
+      if (en && en.done) {
+        // поиск завершён, рейтинга Кинопоиска нет — символ вместо рейтинга TMDB.
+        // Если TMDB-рейтинга не было вовсе, родного бейджа нет: создаём его сами,
+        // иначе карточка остаётся вообще без единого символа рейтинга.
+        if (!badge) {
+          var view = card.querySelector('.card__view');
+          if (!view) return false;
+          badge = document.createElement('div');
+          badge.classList.add('card__vote');
+          badge.innerText = KP_NORATING;
+          try { badge.setAttribute('data-kpr', '1'); } catch (e) {}
+          view.appendChild(badge);
+          return false;
+        }
         if ((badge.innerText || badge.textContent) != KP_NORATING) {
           badge.innerText = KP_NORATING;
           badge.classList.remove('kpr-v-green', 'kpr-v-gray');
@@ -1205,13 +1217,13 @@
   /* ================= запуск ================= */
 
   // v1.7: kpr13_*, v1.8: kpr14_* (ключи без ё), v1.8.6: kpr15_* (прочерки
-  // от нуля точного года), v1.8.7: kpr16_*, v1.8.8: kpr17_* — вычищаем полностью
+  // от нуля точного года), v1.8.7: kpr16_*, v1.8.8: kpr17_*, v1.8.9: kpr18_* — вычищаем полностью
   function purgeLegacy() {
     try {
       var kill = [];
       for (var i = 0; i < global.localStorage.length; i++) {
         var k = global.localStorage.key(i);
-        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0 || k.indexOf('kpr15_') == 0 || k.indexOf('kpr16_') == 0 || k.indexOf('kpr17_') == 0)) kill.push(k);
+        if (k && (k.indexOf('kpr13_') == 0 || k.indexOf('kpr14_') == 0 || k.indexOf('kpr15_') == 0 || k.indexOf('kpr16_') == 0 || k.indexOf('kpr17_') == 0 || k.indexOf('kpr18_') == 0)) kill.push(k);
       }
       kill.forEach(function (k) { global.localStorage.removeItem(k); });
       if (kill.length) dbg('legacy purged:', kill.length);
