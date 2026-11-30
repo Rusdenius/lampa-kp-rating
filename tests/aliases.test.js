@@ -30,7 +30,7 @@ async function run(item, network, years) {
   };
   const manifest = {};
   (years || [1989, 2018]).forEach(function (y) { manifest[y] = {n:1}; });
-  const store = {getItem(k) {if(k==='kpr19_dbman')return JSON.stringify({t:Date.now(),years:manifest});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
+  const store = {getItem(k) {if(k==='kpr20_dbman')return JSON.stringify({t:Date.now(),years:manifest});},setItem(k,v){cache[k]=v;},removeItem(){},length:0};
   vm.runInNewContext(src,{window:{Lampa,localStorage:store,AndroidJS:{}},console,setTimeout,clearTimeout});
   const originalHttp=Lampa.Android.httpReq;
   Lampa.Android.httpReq=(p,c)=>{requests.push(p.url);originalHttp(p,c);};
@@ -39,7 +39,6 @@ async function run(item, network, years) {
   return {item,cache,requests};
 }
 function yearFixture(p,c) {const m=p.url.match(/data\/(\d+)\.json$/);if(m)return c.complite(JSON.parse(fs.readFileSync('data/'+m[1]+'.json','utf8')));return false;}
-function gqlMother(r) {return {data:{suggest:{top:{movies:[{movie:{id:46558,title:{russian:'Мать',original:null},productionYear:1989,rating:{kinopoisk:{value:r,isActive:true}}}}]}}}};}
 test('original title is a database key without extra suggest requests', async () => {
   const result=await run({id:42,title:'Зелёная книга',original_title:'Green Book',release_date:'2018-11-16',vote_average:7},(p,c)=>{if(yearFixture(p,c))return;assert.fail('suggest must not be needed')});
   assert.equal(result.item.vote_average,8.55);
@@ -58,7 +57,7 @@ test('exact-year unrated namesake must not hide a rated film in an adjacent year
     assert.fail('suggest must not be needed');
   }, [1989,1990]);
   assert.equal(result.item.vote_average,8.084);
-  assert.equal(JSON.parse(result.cache.kpr19_i42).r,8.084);
+  assert.equal(JSON.parse(result.cache.kpr20_i42).r,8.084);
 });
 
 test('source-provided KP rating wins over a zero dataset record and never triggers suggest', async () => {
@@ -89,17 +88,25 @@ test('a card without a TMDB vote_average still gets the KP rating', async () => 
     assert.fail('suggest must not be needed');
   });
   assert.equal(result.item.vote_average,8.084);
-  assert.ok(result.cache.kpr19_i42);
+  assert.ok(result.cache.kpr20_i42);
 });
 
-test('original-title suggest retry rescues Mother with no network retry after success', async () => {
-  const queries=[];
-  const result=await run({id:42,title:'Мать',original_title:'Mamma',release_date:'1989-01-01',vote_average:7,snapshot:false},(p,c)=>{
+test('card grids never call Kinopoisk suggest, so the rate-limit pause cannot fire', async () => {
+  const result=await run({id:43,title:'Совершенно неизвестный фильм',release_date:'2027-01-01',vote_average:7},(p,c)=>{
     if(yearFixture(p,c))return;
-    const q=JSON.parse(p.post_data).variables.keyword;queries.push(q);
-    if(q==='Mamma')return c.complite(gqlMother(8.079));
-    if(q==='Мать')return c.complite({data:{suggest:{top:{movies:[{movie:{id:1,title:{russian:'Мать'},productionYear:2009,rating:{kinopoisk:{value:7.35,isActive:true}}}}]}}}});
-    assert.fail('unexpected query '+q);
-  });
-  assert.deepEqual(queries,['Мать','Mamma'],JSON.stringify(result.requests));assert.equal(result.cache.kpr19_i42, JSON.stringify({r:8.1,v:0,t:JSON.parse(result.cache.kpr19_i42).t}));
+    if(/graphql/.test(p.url))return c.complite({data:{suggest:{top:{movies:[]}}}});
+    c.error({status:0});
+  }, [2027]);
+  assert.equal(result.requests.filter(u=>/graphql/.test(u)).length,0,JSON.stringify(result.requests));
+  assert.equal(result.item.vote_average,7);
+});
+
+test('suggest stays off even when the dataset is switched off', async () => {
+  const result=await run({id:42,title:'Мать',original_title:'Mamma',release_date:'1989-01-01',vote_average:7,snapshot:false},(p,c)=>{
+    if(/graphql/.test(p.url))return c.complite({data:{suggest:{top:{movies:[]}}}});
+    c.error({status:0});
+  }, [1989]);
+  assert.equal(result.requests.filter(u=>/graphql/.test(u)).length,0,JSON.stringify(result.requests));
+  assert.equal(result.item.vote_average,7);
+  assert.ok(!result.cache.kpr20_i42);
 });
