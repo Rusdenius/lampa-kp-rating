@@ -2,3 +2,4 @@ crawl_state/
 crawl_run.log
 data/*.jsonl
 tools/__pycache__/
+tools/refresh*.log

@@ -58,10 +58,10 @@
 
 | Задача | Период | Что делает |
 |---|---|---|
-| `KpRatingRefreshRecent` | раз в 3 дня, 05:00 | пересбор последних 3 лет → пуш |
+| `KpRatingRefreshRecent` | раз в 3 дня, 05:00 | пересбор текущего и предыдущего года → пуш |
 | `KpRatingRefreshFull` | раз в год, 2 декабря | полный пересбор всей базы → пуш |
 
-Ручной запуск: `py tools\kp_refresh.py recent` или `full` (лог: `tools/refresh.log`).
+Ручной запуск: `py tools\kp_refresh.py recent` или `full`. Лог самого обновления — `tools/refresh.log`; запуск задачи дополнительно пишет в `tools/refresh_recent_task.log` / `tools/refresh_full_task.log` (раздельные файлы, чтобы не было блокировки `refresh.log`).
 
 ## Ограничения
 

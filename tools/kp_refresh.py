@@ -1,7 +1,7 @@
 """Обновление базы рейтингов (для планировщика задач).
 
 Режимы:
-  recent — пересобрать последние 3 года, пуш (раз в 3 дня)
+  recent — пересобрать текущий и предыдущий год, пуш (раз в 3 дня)
   full   — пересбор всей базы, сборка, пуш (раз в год)
 
 Запуск: python kp_refresh.py recent|full
@@ -42,8 +42,8 @@ def main():
     today = datetime.date.today()
 
     if mode == 'recent':
-        # последние 3 года (текущий и два предыдущих)
-        years = ','.join(str(today.year - i) for i in range(3))
+        # текущий и предыдущий год
+        years = ','.join(str(today.year - i) for i in range(2))
         run([sys.executable, os.path.join(HERE, 'kp_crawl.py'),
              '--refresh', '--years=' + years])
     elif mode == 'full':

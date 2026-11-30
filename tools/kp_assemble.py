@@ -61,14 +61,44 @@ def main():
             continue
         yf = year  # файл года собираем из записей, отнесённых кроулером к этому году
         out = {'v': 1, 'u': date.today().isoformat(), 'n': n, 'f': f}
-        with open(os.path.join(DATA, '%d.json' % yf), 'w', encoding='utf-8') as fh:
-            json.dump(out, fh, ensure_ascii=False, separators=(',', ':'))
+        path = os.path.join(DATA, '%d.json' % yf)
+        old = None
+        if os.path.exists(path):
+            try:
+                with open(path, encoding='utf-8') as fh:
+                    old = json.load(fh)
+            except (ValueError, OSError):
+                old = None
+        if old and old.get('n') == n and old.get('f') == f:
+            # рейтинг не изменился — не переписываем файл и не обновляем u,
+            # иначе каждый recent-прогон переписывает все 140 годов в гите
+            out = old
+            print('%d: без изменений' % yf)
+        else:
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(out, fh, ensure_ascii=False, separators=(',', ':'))
+            print('%d: %d фильмов, %d ключей' % (yf, n, len(f)))
         years[str(yf)] = {'u': out['u'], 'n': n}
-        print('%d: %d фильмов, %d ключей' % (yf, n, len(f)))
-    with open(os.path.join(DATA, 'manifest.json'), 'w', encoding='utf-8') as fh:
-        json.dump({'v': 1, 'u': date.today().isoformat(), 'years': years}, fh,
-                  ensure_ascii=False, separators=(',', ':'))
-    print('manifest.json: %d годов' % len(years))
+    mpath = os.path.join(DATA, 'manifest.json')
+    manifest = {'v': 1, 'u': date.today().isoformat(), 'years': years}
+    old_manifest = None
+    if os.path.exists(mpath):
+        try:
+            with open(mpath, encoding='utf-8') as fh:
+                old_manifest = json.load(fh)
+        except (ValueError, OSError):
+            old_manifest = None
+    if old_manifest and old_manifest.get('years') == years:
+        manifest = old_manifest
+    data = json.dumps(manifest, ensure_ascii=False, separators=(',', ':'))
+    existing = ''
+    if os.path.exists(mpath):
+        with open(mpath, encoding='utf-8') as fh:
+            existing = fh.read()
+    if data != existing:
+        with open(mpath, 'w', encoding='utf-8') as fh:
+            fh.write(data)
+    print('manifest.json: %d годов (изменён: %s)' % (len(years), data != existing))
 
 
 if __name__ == '__main__':
